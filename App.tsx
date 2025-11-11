@@ -4,7 +4,7 @@ import { ImageGrid } from './components/ImageGrid';
 import { ImageModal } from './components/ImageModal';
 import { SkeletonLoader } from './components/SkeletonLoader';
 import { HistoryPanel } from './components/HistoryPanel';
-import { generateWallpapers } from './services/geminiService';
+import { generateWallpapers, editWallpaper } from './services/geminiService';
 import { Icon } from './components/Icon';
 
 export interface HistoryItem {
@@ -13,16 +13,41 @@ export interface HistoryItem {
   images: string[];
 }
 
+const ApiKeyError: React.FC = () => (
+  <div className="min-h-screen bg-transparent text-gray-100 flex flex-col items-center justify-center text-center p-4">
+    <Icon name="close" className="w-16 h-16 text-red-500 mb-4" />
+    <h1 className="text-3xl font-bold text-red-400">Configuration Error</h1>
+    <p className="mt-2 max-w-md text-gray-300">
+      The Gemini API key is missing. Please add it as an environment variable named <code>API_KEY</code> in your Vercel project settings.
+    </p>
+    <a 
+      href="https://vercel.com/docs/projects/environment-variables" 
+      target="_blank" 
+      rel="noopener noreferrer" 
+      className="mt-6 bg-purple-600 hover:bg-purple-500 text-white font-semibold py-2 px-4 rounded-lg transition"
+    >
+      How to add Environment Variables on Vercel
+    </a>
+  </div>
+);
+
+
 const App: React.FC = () => {
   const [prompt, setPrompt] = useState<string>('');
   const [aspectRatio, setAspectRatio] = useState<string>('9:16');
   const [generatedImages, setGeneratedImages] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isRemixing, setIsRemixing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [lastSuccessfulPrompt, setLastSuccessfulPrompt] = useState('');
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+
+  // Check for API Key. This is the most common cause of a blank screen on Vercel.
+  if (!process.env.API_KEY) {
+    return <ApiKeyError />;
+  }
 
   const handleGenerate = useCallback(async (currentPrompt: string, currentAspectRatio: string) => {
     if (!currentPrompt.trim() || isLoading) return;
@@ -47,14 +72,41 @@ const App: React.FC = () => {
     }
   }, [isLoading]);
 
-  const handleRemix = useCallback(() => {
-    if (lastSuccessfulPrompt) {
-      setSelectedImage(null);
-      setTimeout(() => {
-        handleGenerate(lastSuccessfulPrompt, aspectRatio);
-      }, 300);
+  const handleImageRemix = useCallback(async (remixPrompt: string) => {
+    if (!remixPrompt.trim() || !selectedImage) return;
+    
+    setIsRemixing(true);
+    setError(null);
+
+    try {
+      const editedImage = await editWallpaper(selectedImage, remixPrompt);
+      
+      // Update the image grid
+      const updatedImages = generatedImages.map(img => img === selectedImage ? editedImage : img);
+      setGeneratedImages(updatedImages);
+      
+      // Update history
+      const updatedHistory = history.map(item => {
+        if (item.images.includes(selectedImage)) {
+          return {
+            ...item,
+            images: item.images.map(img => img === selectedImage ? editedImage : img)
+          };
+        }
+        return item;
+      });
+      setHistory(updatedHistory);
+
+      // Update the modal view
+      setSelectedImage(editedImage);
+
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'An unknown error occurred.');
+      console.error(err);
+    } finally {
+      setIsRemixing(false);
     }
-  }, [lastSuccessfulPrompt, aspectRatio, handleGenerate]);
+  }, [selectedImage, generatedImages, history]);
   
   const handleDownload = useCallback(() => {
     if (!selectedImage) return;
@@ -160,7 +212,7 @@ const App: React.FC = () => {
         aspectRatio={aspectRatio}
         setAspectRatio={setAspectRatio}
         onSubmit={() => handleGenerate(prompt, aspectRatio)}
-        isLoading={isLoading}
+        isLoading={isLoading || isRemixing}
       />
 
       {selectedImage && (
@@ -168,7 +220,8 @@ const App: React.FC = () => {
           imageSrc={selectedImage}
           onClose={() => setSelectedImage(null)}
           onDownload={handleDownload}
-          onRemix={handleRemix}
+          onRemix={handleImageRemix}
+          isRemixLoading={isRemixing}
         />
       )}
     </div>
